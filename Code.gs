@@ -54,6 +54,7 @@ function doPost(e) {
       return out_({ ok: true });
     }
     if (req.action === 'set' || req.action === 'update' || req.action === 'remove') return out_(write_(req, user));
+    if (req.action === 'batch') return out_(batch_(req, user));
     return out_({ ok: false, error: 'bad_request' });
   } catch (err) {
     return out_({ ok: false, error: (err && err.code) || 'server', message: String((err && err.message) || err) });
@@ -131,46 +132,68 @@ function readRows_(sh) {
 /* ---------------- writing ---------------- */
 
 function write_(req, user) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    applyWrite_(req, user);
+    return bumpVersion_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Many new rows at once (the app's Import button). */
+function batch_(req, user) {
+  const items = req.items;
+  if (!Array.isArray(items) || !items.length || items.length > 200) throw { code: 'bad_request' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    items.forEach(function (it) { applyWrite_({ action: 'set', col: req.col, id: it && it.id, data: it && it.data }, user); });
+    return bumpVersion_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function applyWrite_(req, user) {
   const name = req.col;
   const id = String(req.id || '');
   if (!COLLECTIONS[name]) throw { code: 'bad_request' };
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw { code: 'bad_request' };
   if (name === 'feed' && id !== user) throw { code: 'forbidden' };   // each person writes only their own notifications
 
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
-    const sh = sheetFor_(SpreadsheetApp.getActiveSpreadsheet(), name);
-    const values = sh.getDataRange().getValues();
-    const header = values[0].map(String);
-    let rowIdx = -1;
-    for (let r = 1; r < values.length; r++) { if (String(values[r][0]) === id) { rowIdx = r; break; } }
+  const sh = sheetFor_(SpreadsheetApp.getActiveSpreadsheet(), name);
+  const values = sh.getDataRange().getValues();
+  const header = values[0].map(String);
+  let rowIdx = -1;
+  for (let r = 1; r < values.length; r++) { if (String(values[r][0]) === id) { rowIdx = r; break; } }
 
-    if (req.action === 'remove') {
-      if (rowIdx > 0) sh.deleteRow(rowIdx + 1);
-    } else {
-      const data = req.data || {};
-      if (typeof data !== 'object' || Array.isArray(data)) throw { code: 'bad_request' };
-      const obj = {};
-      if (req.action === 'update') {
-        if (rowIdx < 0) throw { code: 'not_found' };
-        header.forEach(function (h, i) { if (h && values[rowIdx][i] !== '') obj[h] = cellOut_(values[rowIdx][i]); });
-      }
-      Object.keys(data).forEach(function (k) { if (/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) obj[k] = data[k]; });
-      obj.id = id;
-      Object.keys(obj).forEach(function (k) {
-        if (header.indexOf(k) < 0) { header.push(k); sh.getRange(1, header.length).setValue(k).setFontWeight('bold'); }
-      });
-      const row = header.map(function (h) { return cellIn_(obj[h]); });
-      const rowNum = rowIdx > 0 ? rowIdx + 1 : sh.getLastRow() + 1;
-      sh.getRange(rowNum, 1, 1, header.length).setNumberFormat('@').setValues([row]);
-    }
-    const version = String(Date.now());
-    PropertiesService.getScriptProperties().setProperty('VERSION', version);
-    return { ok: true, version: version };
-  } finally {
-    lock.releaseLock();
+  if (req.action === 'remove') {
+    if (rowIdx > 0) sh.deleteRow(rowIdx + 1);
+    return;
   }
+  const data = req.data || {};
+  if (typeof data !== 'object' || Array.isArray(data)) throw { code: 'bad_request' };
+  const obj = {};
+  if (req.action === 'update') {
+    if (rowIdx < 0) throw { code: 'not_found' };
+    header.forEach(function (h, i) { if (h && values[rowIdx][i] !== '') obj[h] = cellOut_(values[rowIdx][i]); });
+  }
+  Object.keys(data).forEach(function (k) { if (/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k)) obj[k] = data[k]; });
+  obj.id = id;
+  Object.keys(obj).forEach(function (k) {
+    if (header.indexOf(k) < 0) { header.push(k); sh.getRange(1, header.length).setValue(k).setFontWeight('bold'); }
+  });
+  const row = header.map(function (h) { return cellIn_(obj[h]); });
+  const rowNum = rowIdx > 0 ? rowIdx + 1 : sh.getLastRow() + 1;
+  sh.getRange(rowNum, 1, 1, header.length).setNumberFormat('@').setValues([row]);
+}
+
+function bumpVersion_() {
+  const version = String(Date.now());
+  PropertiesService.getScriptProperties().setProperty('VERSION', version);
+  return { ok: true, version: version };
 }
 
 /* ---------------- helpers ---------------- */
