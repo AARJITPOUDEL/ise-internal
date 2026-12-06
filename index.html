@@ -227,6 +227,21 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 .mfoot{display:flex;justify-content:flex-end;gap:10px;padding:14px 24px 20px;border-top:1px solid var(--line)}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .title-in{font:700 17px var(--f-head);padding:12px 14px}
+.mcard.wide{width:min(780px,100%)}
+.hint{padding:12px 14px;border-radius:14px;background:var(--surface-2);font-size:13.5px;color:var(--muted);line-height:1.6}
+.hint b{color:var(--ink)}
+.impsum{font-size:14px;font-weight:700}
+.implist{display:grid;gap:6px}
+.imp{display:grid;grid-template-columns:auto minmax(0,1fr) 132px;gap:10px;align-items:start;padding:8px 10px;border-radius:14px;border:1px solid var(--line);transition:opacity .15s}
+.imp.off{opacity:.45}
+.imp input[type=checkbox]{width:18px;height:18px;margin-top:10px;accent-color:var(--accent)}
+.impmain{display:grid;gap:3px;min-width:0}
+.impmain .in{padding:8px 10px;font-weight:600}
+.impsec{font-size:12px;color:var(--muted);padding-left:2px;overflow-wrap:anywhere}
+.impsec b{color:var(--u-high)}
+.imp select.in{padding:8px 10px;font-weight:600}
+.impgroup{font:800 12px var(--f-head);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:10px 2px 2px}
+@media (max-width:560px){.imp{grid-template-columns:auto minmax(0,1fr)}.imp select.in{grid-column:2}}
 
 /* ---------- notes ---------- */
 .notes{display:grid;grid-template-columns:280px minmax(0,1fr);gap:16px;align-items:start}
@@ -430,6 +445,7 @@ const P = {
   ext:'<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   back:'<path d="m15 18-6-6 6-6"/>',
   logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/>',
   cal:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M16 3v4M8 3v4M3 11h18"/>'
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]||''}</svg>`;
@@ -562,6 +578,28 @@ const Store = {
       if (!this.pending){ this.version = null; this.poll(); }
     }
   },
+  async batch(col, items){
+    // Many new documents at once (used by Import). Falls back to one-by-one on an older Code.gs.
+    const m = this.cache[col] = this.cache[col] || {};
+    items.forEach(it => { m[it.id] = Object.assign({}, it.data, {id:it.id}); });
+    this._emit(col);
+    this.pending++;
+    try {
+      try { await api('batch', {col, items}); }
+      catch(e){
+        if (e.code !== 'bad_request') throw e;
+        for (const it of items) await api('set', {col, id:it.id, data:it.data});
+      }
+    } catch(e){
+      items.forEach(it => { delete m[it.id]; });
+      this._emit(col);
+      if (e.code === 'auth') setTimeout(sessionEnded, 0);
+      throw e;
+    } finally {
+      this.pending--;
+      if (!this.pending){ this.version = null; this.poll(); }
+    }
+  },
   set(col, id, body){ return this._write('set', col, id, body); },
   update(col, id, patch){ return this._write('update', col, id, patch); },
   remove(col, id){ return this._write('remove', col, id); }
@@ -618,6 +656,7 @@ function evText(e){
   switch (e.kind){
     case 'task_new': return e.assignee === BOTH ? `${who} assigned ${t} to both of you` : e.assignee === me ? `${who} assigned you ${t}` : `${who} added the task ${t}`;
     case 'task_edit': return `${who} edited ${t}`;
+    case 'task_import': return `${who} imported ${esc(e.title)}`;
     case 'task_update': return `${who} updated ${t}: ${esc(e.text)}`;
     case 'comment': return `${who} commented on ${t}`;
     case 'note_new': return `${who} started a meet note ${t}`;
@@ -626,7 +665,7 @@ function evText(e){
     default: return `${who} made an update`;
   }
 }
-const evSnip = e => (e.kind === 'comment' || e.kind === 'log_new') && e.text ? e.text : '';
+const evSnip = e => (e.kind === 'comment' || e.kind === 'log_new' || e.kind === 'task_import') && e.text ? e.text : '';
 
 /* ================= toast ================= */
 let toastT = null;
@@ -752,7 +791,9 @@ const composerHTML = (col, id, inputId, ph) => `<form class="composer" data-form
 function mountTasks(){
   $('#view').innerHTML = `
     <div class="vhead"><div><h1>Tasks</h1><p class="sub" id="taskSum">Loading…</p></div>
-      <button class="btn primary" data-act="newTask">${ic('plus')} New task</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn ghost" data-act="openImport">${ic('upload')} Import</button>
+        <button class="btn primary" data-act="newTask">${ic('plus')} New task</button></div></div>
     <div class="chips" id="taskFilters"></div>
     <div class="tlist" id="taskList"></div>`;
   refreshTasks();
@@ -905,6 +946,172 @@ async function submitTask(f){
     closeModal();
   } catch(e){ $('#fSubmit').disabled = false; $('#fErr').textContent = errMsg(e); }
 }
+
+/* ================= import tasks from a pasted list ================= */
+let impText = '', impDefault = null, impItems = [];
+function stemKey(t){
+  return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean)
+    .map(w => { while (w.length > 3 && /e?s$/.test(w)) w = w.replace(/e?s$/, ''); return w; });
+}
+function relatedKeys(a, b){
+  if (a.join(' ') === b.join(' ')) return true;
+  const s = a.length <= b.length ? a : b, l = s === a ? b : a;
+  return s.length >= 3 && l.slice(0, s.length).join(' ') === s.join(' ');
+}
+function parseImport(text, def){
+  const items = [];
+  let ctx = def, group = '', section = '', blanks = 0;
+  text.replace(/\r/g, '').split('\n').forEach(raw => {
+    let l = raw.replace(/[​ \t]/g, ' ').trim()
+      .replace(/\*([^*\s][^*]*?)\*/g, '$1')
+      .replace(/^[\s*•·▪◦‣\-–—→>]+/, '').replace(/[\s→]+$/, '').trim();
+    if (!l){ blanks++; return; }
+    if (blanks >= 3) section = '';   // a big gap ends the numbered section
+    blanks = 0;
+    // a sentence that carries on the long paragraph above it
+    const prev = items[items.length - 1];
+    if (prev && prev.full && /^(?:[Bb]ut|[Aa]nd|[Ss]o|[Oo]r|[Aa]lso|[Tt]hen)\b|^[a-z]/.test(l) && !/^https?:/i.test(l)){ prev.full += ' ' + l; return; }
+    if (/^https?:\/\/\S+$/i.test(l)){ const last = items[items.length - 1]; if (last) last.extra.push(l); return; }
+    const words = l.split(/\s+/).length;
+    // headings that say whose tasks come next
+    if (l.length < 90 && /\btasks?\b/i.test(l)){
+      if (/\b(cto|coo|aarjit)\b/i.test(l)){ ctx = 'aarjit'; group = l; section = ''; return; }
+      if (/\b(ceo|mo)\b/i.test(l)){ ctx = 'mo'; group = l; section = ''; return; }
+    }
+    if (/^(both|both of us|a\s*&\s*m)\s*:?$/i.test(l)){ ctx = BOTH; group = 'Both of us'; section = ''; return; }
+    if (/^aarjit\s*:?$/i.test(l)){ ctx = 'aarjit'; group = 'Aarjit'; section = ''; return; }
+    if (/^(mo|mo riddiford)\s*:?$/i.test(l)){ ctx = 'mo'; group = 'Mo'; section = ''; return; }
+    if (/^\d{1,2}[.)]\s+\S/.test(l) && l.length < 90){ section = l.replace(/^\d{1,2}[.)]\s+/, ''); return; }
+    if (/^(below|above) is\b/i.test(l)){ section = l.split(/[.!]/)[0]; return; }
+    if (words <= 3 && /\?$/.test(l)) return;
+    if (words <= 6 && /\bn?means\b/i.test(l)) return;
+    // a name tag at the end of the line: A, M, A & M, Aarjit & Mo …
+    let who = null, m;
+    if ((m = l.match(/\s+(?:A\s*&\s*M|M\s*&\s*A|aarjit\s*(?:&|and)\s*mo|mo\s*(?:&|and)\s*aarjit|both)\s*$/i))) who = BOTH;
+    else if ((m = l.match(/\s+A\s*$/))) who = 'aarjit';
+    else if ((m = l.match(/\s+M\s*$/))) who = 'mo';
+    if (m) l = l.slice(0, m.index).trim();
+    l = l.replace(/\s+/g, ' ').trim();
+    if (!l) return;
+    let title = l, full = '';
+    if (l.length > 160){
+      const first = l.split(/(?<=[.!?])\s+/)[0];
+      title = first.length > 160 ? first.slice(0, 157).trimEnd() + '…' : first;
+      full = l;
+    }
+    items.push({title, who:who || ctx, tagged:!!who, group, section, full, extra:[],
+      urgency:/\bif you have time\b/i.test(l) ? 'low' : 'medium', on:true, flag:''});
+  });
+  // duplicates: inside the list, and against tasks that already exist
+  const existing = new Set(data.tasks.map(t => stemKey(t.title).join(' ')));
+  const kept = [];
+  items.forEach(it => {
+    it.key = stemKey(it.title);
+    if (existing.has(it.key.join(' '))){ it.on = false; it.flag = 'Already in your tasks'; return; }
+    const j = kept.find(k => relatedKeys(it.key, k.key));
+    if (!j){ kept.push(it); return; }
+    if (it.title.length < j.title.length){
+      j.on = false; j.flag = 'Duplicate'; kept.splice(kept.indexOf(j), 1, it);
+      if (j.tagged && !it.tagged){ it.who = j.who; it.tagged = true; }
+    } else { it.on = false; it.flag = 'Duplicate'; }
+  });
+  return items;
+}
+function openImport(){
+  const m = $('#modal'); m.hidden = false; document.body.classList.add('noscroll');
+  const def = impDefault || me;
+  m.innerHTML = `<div class="scrim" data-act="closeModal"></div>
+  <form class="mcard wide" data-form="impPreview" role="dialog" aria-modal="true" aria-labelledby="impTitle" novalidate>
+    <div class="mhead"><h2 id="impTitle">Import tasks</h2><button type="button" class="icon-btn" data-act="closeModal" aria-label="Close">${ic('x')}</button></div>
+    <div class="mbody">
+      <p class="sub" style="margin:0">Paste a list from Google Docs, one task per line. Every task gets today as its date added and no finish estimate.</p>
+      <div class="hint">End a line with <b>A</b> for Aarjit, <b>M</b> for Mo, or <b>A &amp; M</b> for both of you.
+        Headings like <b>CEO tasks</b> (Mo) or <b>CTO/COO tasks</b> (Aarjit) decide who the lines under them are for.
+        You can check and change everything on the next screen.</div>
+      <label class="field" for="impText"><span class="lab">Your list</span>
+        <textarea class="in" id="impText" rows="11" placeholder="Publish book M&#10;Team of teachers A &amp; M&#10;Set up developer accounts A"></textarea></label>
+      <div class="field"><span class="lab">Lines with no name go to</span>
+        <div class="seg" data-seg="impDefault" data-value="${def}">
+          ${['aarjit', 'mo', BOTH].map(k => `<button type="button" data-act="seg" data-v="${k}" class="${def === k ? 'on' : ''}">${assigneeAv(k, 'xs')}${k === BOTH ? 'Both' : esc(U[k].short)}</button>`).join('')}</div></div>
+      <p class="lerr" id="impErr" role="alert" style="min-height:0"></p>
+    </div>
+    <div class="mfoot"><button type="button" class="btn ghost" data-act="closeModal">Cancel</button><button class="btn primary" type="submit">Preview tasks</button></div>
+  </form>`;
+  $('#impText').value = impText;
+  setTimeout(() => $('#impText').focus(), 30);
+}
+function impPreview(f){
+  impText = $('#impText').value;
+  impDefault = f.querySelector('[data-seg="impDefault"]').dataset.value;
+  impItems = parseImport(impText, impDefault);
+  if (!impItems.length){ $('#impErr').textContent = 'No tasks found. Paste your list first, one task per line.'; return; }
+  const optsFor = w => [['aarjit', 'Aarjit'], ['mo', 'Mo'], [BOTH, 'Both of us']].map(([k, l]) => `<option value="${k}" ${w === k ? 'selected' : ''}>${l}</option>`).join('');
+  let lastGroup = null;
+  const rows = impItems.map((it, i) => {
+    const head = it.group !== lastGroup ? `<div class="impgroup">${esc(it.group || 'Tasks')}</div>` : '';
+    lastGroup = it.group;
+    const sec = [it.section, it.full ? 'full text kept in notes' : '', it.extra.length ? 'link kept in notes' : '', it.urgency === 'low' ? 'low urgency' : ''].filter(Boolean).join(' · ');
+    return `${head}<div class="imp ${it.on ? '' : 'off'}" id="imp-${i}">
+      <input type="checkbox" data-imp="on" data-i="${i}" ${it.on ? 'checked' : ''} aria-label="Include this task">
+      <div class="impmain"><input class="in" data-imp="title" data-i="${i}" id="impt-${i}" value="${esc(it.title)}" aria-label="Task name">
+        ${sec || it.flag ? `<span class="impsec">${esc(sec)}${it.flag ? `${sec ? ' · ' : ''}<b>${esc(it.flag)}, left out</b>` : ''}</span>` : ''}</div>
+      <select class="in" data-imp="who" data-i="${i}" aria-label="Assigned to">${optsFor(it.who)}</select></div>`;
+  }).join('');
+  $('#modal').innerHTML = `<div class="scrim" data-act="closeModal"></div>
+  <form class="mcard wide" data-form="impDo" role="dialog" aria-modal="true" aria-labelledby="impTitle2" novalidate>
+    <div class="mhead"><h2 id="impTitle2">Check before importing</h2><button type="button" class="icon-btn" data-act="closeModal" aria-label="Close">${ic('x')}</button></div>
+    <div class="mbody">
+      <p class="impsum" id="impSum"></p>
+      <p class="sub" style="margin:-10px 0 0">Untick anything that isn't a task, fix names, or change who it's for.</p>
+      <div class="implist">${rows}</div>
+      <p class="lerr" id="impErr" role="alert" style="min-height:0"></p>
+    </div>
+    <div class="mfoot"><button type="button" class="btn ghost" data-act="impBack">${ic('back')} Back</button><button class="btn primary" type="submit" id="impGo"></button></div>
+  </form>`;
+  impSummary();
+}
+function impSummary(){
+  const on = impItems.filter(it => it.on && it.title.trim());
+  const c = {aarjit:0, mo:0, both:0};
+  on.forEach(it => { c[it.who] = (c[it.who] || 0) + 1; });
+  $('#impSum').textContent = `${on.length} task${on.length === 1 ? '' : 's'} selected · Aarjit ${c.aarjit} · Mo ${c.mo} · Both ${c.both}`;
+  const go = $('#impGo'); go.textContent = on.length ? `Import ${on.length} task${on.length === 1 ? '' : 's'}` : 'Nothing selected'; go.disabled = !on.length;
+}
+async function impDo(){
+  const pick = impItems.filter(it => it.on && it.title.trim());
+  if (!pick.length) return;
+  const now = Date.now(), added = today();
+  const items = pick.map((it, i) => {
+    const notes = [];
+    const from = [it.group, it.section].filter(Boolean).join(' › ');
+    if (from) notes.push('From: ' + from);
+    if (it.full) notes.push(it.full);
+    if (it.extra.length) notes.push(it.extra.join('\n'));
+    return {id:uid() + i, data:{title:it.title.trim().slice(0, 200), assignee:it.who, urgency:it.urgency, added, due:'',
+      status:'todo', progress:0, notes:notes.join('\n\n'), by:me, createdAt:now + i, updatedAt:now, comments:[]}};
+  });
+  const go = $('#impGo'); go.disabled = true; go.textContent = `Saving ${items.length} tasks…`;
+  try {
+    await Store.batch('tasks', items);
+    const o = other(me), forThem = pick.filter(it => it.who === o).length, both = pick.filter(it => it.who === BOTH).length;
+    notify('task_import', 'tasks', '', `${items.length} tasks`, `${forThem} for you · ${both} for both of you`);
+    impText = ''; impItems = []; taskFilter = 'open';
+    closeModal(); refreshTasks(); toast(`Imported ${items.length} tasks`);
+  } catch(e){ go.disabled = false; impSummary(); $('#impErr').textContent = errMsg(e); }
+}
+document.addEventListener('input', e => {
+  const t = e.target; if (!t.dataset || !t.dataset.imp) return;
+  const it = impItems[+t.dataset.i]; if (!it) return;
+  if (t.dataset.imp === 'title') it.title = t.value;
+  impSummary();
+});
+document.addEventListener('change', e => {
+  const t = e.target; if (!t.dataset || !t.dataset.imp) return;
+  const it = impItems[+t.dataset.i]; if (!it) return;
+  if (t.dataset.imp === 'on'){ it.on = t.checked; $('#imp-' + t.dataset.i).classList.toggle('off', !t.checked); }
+  if (t.dataset.imp === 'who') it.who = t.value;
+  impSummary();
+});
 
 /* ================= meet notes ================= */
 let noteTimer = null, noteDirty = false;
@@ -1141,6 +1348,7 @@ async function addComment(col, id, text, input){
 }
 function go(col, ref){
   panelKind = null;
+  if (!ref){ if (col === 'tasks') taskFilter = 'mine'; setView(col); return; }
   const exists = (data[col] || []).some(x => x.id === ref);
   if (!exists){ toast('That item was deleted.'); schedule(); return; }
   if (col === 'tasks'){ if (view !== 'tasks') setView('tasks'); openTask(ref); }
@@ -1182,6 +1390,8 @@ document.addEventListener('click', e => {
     }
     case 'logout': doLogout(); break;
     case 'newTask': openTaskForm(null); break;
+    case 'openImport': openImport(); break;
+    case 'impBack': openImport(); break;
     case 'editTask': openTaskForm(id); break;
     case 'taskFilter': taskFilter = v; refreshTasks(); break;
     case 'openTask': openTask(id); break;
@@ -1236,6 +1446,8 @@ document.addEventListener('submit', e => {
   switch (f.dataset.form){
     case 'login': submitLogin(); break;
     case 'task': submitTask(f); break;
+    case 'impPreview': impPreview(f); break;
+    case 'impDo': impDo(); break;
     case 'comment': {
       const ta = f.querySelector('textarea'), text = ta.value.trim();
       if (text) addComment(f.dataset.col, f.dataset.id, text, ta);
