@@ -92,6 +92,8 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 .av-aarjit{background:var(--p-a-soft);color:var(--p-a)}
 .av-mo{background:var(--p-m-soft);color:var(--p-m)}
 .av-x{background:var(--surface-2);color:var(--muted)}
+.avpair{display:inline-flex;align-items:center;flex:none}
+.avpair .av+.av{margin-left:-8px;box-shadow:0 0 0 2px var(--surface)}
 .pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
 .pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .u-low{color:var(--u-low);background:var(--u-low-bg)} .u-medium{color:var(--u-med);background:var(--u-med-bg)}
@@ -436,6 +438,10 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const av = (k, size='') => U[k] ? `<span class="av av-${k} ${size}" title="${esc(U[k].name)}">${esc(U[k].ini)}</span>` : `<span class="av av-x ${size}">?</span>`;
 const nm = k => U[k] ? U[k].short : 'Someone';
+const BOTH = 'both';
+const forUser = (t, k) => t.assignee === k || t.assignee === BOTH;
+const assigneeAv = (a, size='') => a === BOTH ? `<span class="avpair" title="Both of us">${av('aarjit', size)}${av('mo', size)}</span>` : av(a, size);
+const assigneeName = a => a === BOTH ? 'Both of us' : (U[a] ? U[a].name : '—');
 const urgKey = u => URG[u] ? u : 'medium';
 const clampP = p => Math.max(0, Math.min(100, Math.round(Number(p) || 0)));
 const wide = () => window.matchMedia('(min-width: 901px)').matches;
@@ -610,7 +616,7 @@ function markAllRead(){ writeFeed(f => { f.seenAt = Date.now(); f.readIds = []; 
 function evText(e){
   const who = `<b>${esc(nm(e.by))}</b>`, t = `“${esc(e.title)}”`;
   switch (e.kind){
-    case 'task_new': return e.assignee === me ? `${who} assigned you ${t}` : `${who} added the task ${t}`;
+    case 'task_new': return e.assignee === BOTH ? `${who} assigned ${t} to both of you` : e.assignee === me ? `${who} assigned you ${t}` : `${who} added the task ${t}`;
     case 'task_edit': return `${who} edited ${t}`;
     case 'task_update': return `${who} updated ${t}: ${esc(e.text)}`;
     case 'comment': return `${who} commented on ${t}`;
@@ -754,15 +760,16 @@ function mountTasks(){
 function refreshTasks(){
   const el = $('#taskList'); if (!el) return;
   const o = other(me), all = data.tasks, open = all.filter(t => t.status !== 'done');
-  const counts = {open:open.length, mine:open.filter(t => t.assignee === me).length, theirs:open.filter(t => t.assignee === o).length, done:all.length - open.length};
-  $('#taskFilters').innerHTML = [['open','All open'], ['mine','For me'], ['theirs','For ' + nm(o)], ['done','Done']]
+  const counts = {open:open.length, mine:open.filter(t => forUser(t, me)).length, theirs:open.filter(t => forUser(t, o)).length, both:open.filter(t => t.assignee === BOTH).length, done:all.length - open.length};
+  $('#taskFilters').innerHTML = [['open','All open'], ['mine','For me'], ['theirs','For ' + nm(o)], ['both','Both of us'], ['done','Done']]
     .map(([k, l]) => `<button class="chip ${taskFilter === k ? 'on' : ''}" data-act="taskFilter" data-v="${k}">${esc(l)}<span class="n">${counts[k]}</span></button>`).join('');
   const urgentCount = open.filter(t => t.due && dayDiff(t.due) <= 0).length;
   $('#taskSum').textContent = !loaded.tasks ? 'Loading…' : `${counts.open} open · ${counts.mine} for you` + (urgentCount ? ` · ${urgentCount} due today or overdue` : '');
   if (!loaded.tasks){ el.innerHTML = loadingHTML; return; }
   let list = taskFilter === 'done' ? all.filter(t => t.status === 'done')
-    : taskFilter === 'mine' ? open.filter(t => t.assignee === me)
-    : taskFilter === 'theirs' ? open.filter(t => t.assignee === o) : open;
+    : taskFilter === 'mine' ? open.filter(t => forUser(t, me))
+    : taskFilter === 'theirs' ? open.filter(t => forUser(t, o))
+    : taskFilter === 'both' ? open.filter(t => t.assignee === BOTH) : open;
   if (taskFilter === 'done') list = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   else list = [...list].sort((a, b) => {
     const da = a.due ? parseD(a.due).getTime() : Infinity, db = b.due ? parseD(b.due).getTime() : Infinity;
@@ -781,7 +788,7 @@ function refreshTasks(){
       <div class="tmain"><div class="ttitle">${unreadRefs.has(t.id) ? '<i class="newdot" title="New activity"></i>' : ''}<span>${esc(t.title)}</span></div>
         <div class="tmeta"><span class="pill u-${uk}">${URG[uk]}</span><span class="due ${d.cls}">${ic('cal')}${esc(d.txt)}</span>
         ${n ? `<span>${ic('chat')}${n}</span>` : ''}${t.by && t.by !== t.assignee ? `<span>from ${esc(nm(t.by))}</span>` : ''}</div></div>
-      <div class="tside"><div class="bar"><i style="width:${p}%"></i></div><span class="pct">${p}%</span>${av(t.assignee,'sm')}</div></div>`;
+      <div class="tside"><div class="bar"><i style="width:${p}%"></i></div><span class="pct">${p}%</span>${assigneeAv(t.assignee,'sm')}</div></div>`;
   }).join('');
 }
 function openTask(id){
@@ -812,7 +819,7 @@ function refreshDrawer(){
     $('#dBody').innerHTML = `
       <h2 class="dtitle" id="dTitle">${esc(t.title)}</h2>
       <dl class="meta">
-        <div><dt>Assigned to</dt><dd>${av(t.assignee,'sm')}${esc(U[t.assignee] ? U[t.assignee].name : '—')}</dd></div>
+        <div><dt>Assigned to</dt><dd>${assigneeAv(t.assignee,'sm')}${esc(assigneeName(t.assignee))}</dd></div>
         <div><dt>Assigned by</dt><dd>${av(t.by,'sm')}${esc(U[t.by] ? U[t.by].name : '—')}</dd></div>
         <div><dt>Date added</dt><dd>${esc(fmtDate(t.added) || '—')}</dd></div>
         <div><dt>Estimated finish</dt><dd>${esc(t.due ? fmtDate(t.due) : 'Not set')}${t.due && t.status !== 'done' ? ` <span class="due ${d.cls}">${esc(d.txt)}</span>` : ''}</dd></div>
@@ -854,7 +861,8 @@ function openTaskForm(id){
     <div class="mbody">
       <label class="field" for="fTitle"><span class="lab">Task</span><input class="in title-in" id="fTitle" maxlength="200" placeholder="What needs to be done?"></label>
       <div class="field"><span class="lab">Assign to</span><div class="seg" data-seg="assignee" data-value="${esc(v.assignee)}">
-        ${Object.keys(U).map(k => `<button type="button" data-act="seg" data-v="${k}" class="${v.assignee === k ? 'on' : ''}">${av(k,'xs')}${esc(U[k].short)}${k === me ? ' (me)' : ''}</button>`).join('')}</div></div>
+        ${Object.keys(U).map(k => `<button type="button" data-act="seg" data-v="${k}" class="${v.assignee === k ? 'on' : ''}">${av(k,'xs')}${esc(U[k].short)}${k === me ? ' (me)' : ''}</button>`).join('')}
+        <button type="button" data-act="seg" data-v="${BOTH}" class="${v.assignee === BOTH ? 'on' : ''}">${assigneeAv(BOTH,'xs')}Both</button></div></div>
       <div class="field"><span class="lab">Urgency</span><div class="seg urg" data-seg="urgency" data-value="${esc(urgKey(v.urgency))}">
         ${Object.keys(URG).map(k => `<button type="button" data-act="seg" data-v="${k}" class="u-${k} ${urgKey(v.urgency) === k ? 'on' : ''}"><i class="udot"></i>${URG[k]}</button>`).join('')}</div></div>
       <div class="row2">
@@ -892,7 +900,7 @@ async function submitTask(f){
       const nid = uid();
       await Store.set('tasks', nid, Object.assign({}, body, {by:me, createdAt:Date.now(), comments:[]}));
       notify('task_new', 'tasks', nid, title, '', {assignee:body.assignee});
-      toast(body.assignee === me ? 'Task added' : `Task assigned to ${nm(body.assignee)}`);
+      toast(body.assignee === BOTH ? 'Task assigned to both of you' : body.assignee === me ? 'Task added' : `Task assigned to ${nm(body.assignee)}`);
     }
     closeModal();
   } catch(e){ $('#fSubmit').disabled = false; $('#fErr').textContent = errMsg(e); }
